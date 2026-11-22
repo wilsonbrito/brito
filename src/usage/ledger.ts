@@ -37,13 +37,41 @@ export function recordUsage(who: Who, input: number, output: number, est = false
   } catch { /* sem disco: o contador da sessão em memória continua valendo */ }
 }
 
-export function readLedger(file = ledgerFile()): LedgerEntry[] {
-  let raw: string;
-  try { raw = fs.readFileSync(file, "utf8"); } catch { return []; }
+function parseLines(raw: string): LedgerEntry[] {
   return raw.split("\n").flatMap((l) => {
     if (!l.trim()) return [];
     try { const e = JSON.parse(l) as LedgerEntry; return e && typeof e.who === "string" ? [e] : []; } catch { return []; }
   });
+}
+
+export function readLedger(file = ledgerFile()): LedgerEntry[] {
+  let raw: string;
+  try { raw = fs.readFileSync(file, "utf8"); } catch { return []; }
+  return parseLines(raw);
+}
+
+let cache: { file: string; offset: number; entries: LedgerEntry[] } | null = null;
+
+/**
+ * Como `readLedger`, mas lê só o que foi acrescentado desde a última chamada: o arquivo só cresce (de só acréscimo), então
+ * reler e reparsear tudo a cada turno custava cada vez mais no event loop do backend. Se o arquivo encolheu ou sumiu, relê do zero.
+ */
+export function readLedgerIncremental(file = ledgerFile()): LedgerEntry[] {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (!cache || cache.file !== file || size < cache.offset) cache = { file, offset: 0, entries: [] };
+      if (size > cache.offset) {
+        const buf = Buffer.alloc(size - cache.offset);
+        const n = fs.readSync(fd, buf, 0, buf.length, cache.offset);
+        const chunk = buf.subarray(0, n);
+        const end = chunk.lastIndexOf(10) + 1; // só linhas completas: a última pode estar sendo gravada agora
+        if (end > 0) { cache.entries = cache.entries.concat(parseLines(chunk.subarray(0, end).toString("utf8"))); cache.offset += end; }
+      }
+      return cache.entries;
+    } finally { fs.closeSync(fd); }
+  } catch { cache = null; return []; }
 }
 
 export interface Tally { input: number; output: number; calls: number }
