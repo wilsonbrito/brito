@@ -178,11 +178,13 @@ const LINT_RULES: { re: RegExp; msg: string; redact?: boolean }[] = [
 export function relativizePaths(root: string, text: string): string {
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const base = root.replace(/[\\/]+$/, "");
-  const rootRe = new RegExp(`${esc(base).replace(/\\\\|\//g, "[\\\\/]")}[\\\\/]?`, "gi");
-  return text
-    .replace(rootRe, "")
-    .replace(/[A-Za-z]:[\\/]Users[\\/][^\s\\/]+[\\/]?/g, "~/")
-    .replace(/\/(Users|home)\/[^\s/]+\/?/g, "~/");
+  // Só caminho absoluto de verdade: sem letra/ponto antes (não casa dentro de URL nem de caminho relativo) e com separador
+  // ou fim de palavra depois (a raiz `/a/proj` não come o início de `/a/project2`). Raiz vazia ou `/` não troca nada.
+  const rootRe = base ? new RegExp(`(?<![\\w.~:-])${esc(base).replace(/\\\\|\//g, "[\\\\/]")}(?:[\\\\/]+|(?![\\w-]))`, "gi") : null;
+  const out = rootRe ? text.replace(rootRe, "") : text;
+  return out
+    .replace(/(?<![\w.~:\\/-])[A-Za-z]:[\\/]Users[\\/][^\s\\/]+[\\/]?/g, "~/")
+    .replace(/(?<![\w.~:\\/-])\/(Users|home)\/[^\s/]+\/?/g, "~/");
 }
 
 export function relativizeInput<T extends SkillInput>(root: string, input: T): T {
@@ -270,7 +272,7 @@ export function saveSkill(root: string, input: SkillInput, scope?: Scope, opts: 
   input = relativizeInput(root, input);
   validate(input);
   const target = targetScope(root, input.name, scope);
-  const prev =getSkillIn(root, input.name, target);
+  const prev = getSkillIn(root, input.name, target);
   if (prev) {
     const hist = path.join(dirOf(root, target), input.name, "history");
     fs.mkdirSync(hist, { recursive: true });

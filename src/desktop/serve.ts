@@ -1,6 +1,6 @@
 import { fetchPlanUsage } from "../usage/plan.js";
 import { slmUsage } from "../local/stats.js";
-import { periods, readLedger } from "../usage/ledger.js";
+import { periods, readLedgerIncremental } from "../usage/ledger.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -46,7 +46,7 @@ import { expireTrials, skillsMode } from "../skills/trial.js";
 import { slmDisabled, slmStatus, withSlm } from "../local/slm.js";
 import { shadowRoute } from "../route/log.js";
 import { routeStats, tryLocal, withLocalContext, type LocalExchange, type Outcome } from "../route/active.js";
-import { buildCorpus } from "../qatree/corpus.js";
+import { buildCorpusAsync } from "../qatree/corpus.js";
 import { evolve } from "../qatree/engine.js";
 import { isProfileSetting, profileFor, profileState } from "../profile.js";
 import { applyWork, hybrid, isCustom, setJudge, workOf, writerChoice } from "../hybrid.js";
@@ -416,8 +416,10 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
     }
     busy = true;
     const tm = (timer = new TurnTimer());
-    let ok = true, who: string = engine.kind;
+    let ok = true, who: string = engine.kind, cancelled = false;
     try {
+      // A reflexão do turno anterior usa o mesmo histórico (e a mesma sessão do claude): o pedido novo espera ela terminar.
+      if (learning) { phase("aguardando a reflexão do turno anterior"); await learning; }
       if (cmd === "/learn") await engine.learn(true);
       else {
         // Híbrido: o decisor de destino pode mandar o pedido ao SLM local (sem tokens do Claude); na dúvida vai ao Claude
@@ -429,10 +431,15 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
           const j = hybrid.judge;
           const judge = j.on ? (engine.kind === "api" ? apiComplete(MODEL_ALIASES[j.model] ?? j.model, localRun.signal) : cliComplete(j.model, localRun.signal)) : null;
           routed = await tryLocal(raw, { on: true, signal: localRun.signal, judge, threshold: j.threshold, rounds: j.rounds });
+          cancelled = localRun.signal.aborted; // Stop durante a consulta local: o pedido NÃO segue para o Claude
           localRun = null;
           tm.routeMs = Date.now() - tr;
         }
-        if (routed?.handled) {
+        if (cancelled) {
+          ok = false;
+          queued.length = 0;
+          sink.turnStart(); sink.warn("⏹ interrompido"); sink.turnEnd(false);
+        } else if (routed?.handled) {
           who = "slm";
           const rv = routed.rounds ? ` em ${routed.rounds} rodada${routed.rounds === 1 ? "" : "s"}` : "";
           emit({ t: "route", to: "slm", ms: routed.ms, text: `↳ respondido pelo modelo local (Qwen3-4B, ${(routed.ms / 1000).toFixed(1)} s) · revisado pelo juiz: nota ${routed.score}/10${rv}` });
@@ -452,10 +459,10 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
     finally {
       timer = null;
       busy = false;
-      emit({ t: "usage", ...engine.stats(), slm: slmUsage(), tokens: periods(readLedger()), hybrid: hybridInfo(), model: engine.model, sessionId: engine.sessionId, fallback: engine.fallback.active, chip: chipOf(engine.model, engine.fallback) });
+      emit({ t: "usage", ...engine.stats(), slm: slmUsage(), tokens: periods(readLedgerIncremental()), hybrid: hybridInfo(), model: engine.model, sessionId: engine.sessionId, fallback: engine.fallback.active, chip: chipOf(engine.model, engine.fallback) });
     }
     // A reflexão roda depois de liberar o backend: o próximo pedido não espera por ela (antes era descartado nesse intervalo).
-    if (cmd !== "/learn" && who !== "slm") learnInBackground(tm);
+    if (cmd !== "/learn" && who !== "slm" && !cancelled) learnInBackground(tm);
     const boot = bootMs;
     bootMs = undefined;
     // a linha de medição só é gravada quando a reflexão termina (ou já, se não houve)
@@ -488,8 +495,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
             if (asked === "auto") mode = !slmDisabled() && (await slmStatus()).ready ? "hybrid" : "claude"; // híbrido quando o SLM está pronto
             // a primeira indexação de um projeto grande leva alguns segundos (depois fica em cache): avisa antes de bloquear
             emit({ t: "tree", id, snapshot: { question, phase: "indexando as fontes do projeto (na primeira vez pode levar alguns segundos)", gen: 0, gens: 0, calls: 0, maxCalls: 0, done: false, nodes: [], ranking: [], corpus: { files: 0, chunks: 0 }, mode } });
-            await new Promise((r) => setImmediate(r));
-            const corpus = buildCorpus(root, projectFiles(root));
+            const corpus = await buildCorpusAsync(root, projectFiles(root), ac.signal);
             if (!corpus.chunks.length) throw new Error("não há arquivos de texto neste projeto para servir de fonte");
             const complete = engine.kind === "api" ? apiComplete(engine.model, ac.signal) : cliComplete(process.env.BRITO_LEARN_MODEL ?? "", ac.signal);
             // SLM pedido mas indisponível (não baixado/desligado): cai no Claude, com aviso visível
@@ -511,7 +517,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
         break;
       }
       case "treeStop": treeRun?.abort(); break;
-      case "abort": engine.abort(); treeRun?.abort(); localRun?.abort(); break;
+      case "abort": queued.length = 0; engine.abort(); treeRun?.abort(); localRun?.abort(); break; // Stop também esvazia a fila
       case "query": {
         let data: unknown = [];
         try {
@@ -527,7 +533,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
           else if (m.q === "commands") {
             const skills: CommandInfo[] = [...listBuiltins(root), ...listSkills(root).filter((s) => s.invoke === "manual")].map((s) => ({ name: s.name, description: s.description, kind: "skill" as const }));
             data = [...BUILTIN_COMMANDS, ...skills].filter((c) => !arg || c.name.includes(arg));
-          } else if (m.q === "usage") data = { plan: await fetchPlanUsage({ force: arg === "force" }), session: engine.stats(), slm: slmUsage(), tokens: periods(readLedger()), hybrid: hybridInfo(), model: engine.model };
+          } else if (m.q === "usage") data = { plan: await fetchPlanUsage({ force: arg === "force" }), session: engine.stats(), slm: slmUsage(), tokens: periods(readLedgerIncremental()), hybrid: hybridInfo(), model: engine.model };
           else if (m.q === "models") data = { aliases: Object.keys(MODEL_ALIASES), profiles: Object.keys(loadProfiles().profiles) };
         } catch (e: any) { sink.warn(`consulta ${m.q} falhou: ${e?.message ?? e}`); }
         emit({ t: "result", id: m.id, data });

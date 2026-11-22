@@ -147,7 +147,14 @@ function extract(root: Parser.SyntaxNode, lang: Lang, file: string): { syms: Sym
       }
       case "export_statement": { // `export { a as b } from "./x"` e `export * from "./x"` (barrel): é import e reexport
         const src = n.childForFieldName("source")?.text.replace(/['"]/g, "");
-        if (!src) break;
+        if (!src) { // `export default function f() {}` / `export default f`: guarda o nome real para `export { default as X } from` achar
+          if (n.children.some((c) => c.type === "default")) {
+            const d = n.childForFieldName("declaration"), v = n.childForFieldName("value");
+            const nm = d?.childForFieldName("name")?.text ?? (v?.type === "identifier" ? v.text : null);
+            if (nm) bindings.push([DEFAULT_EXPORT, "", nm]);
+          }
+          break;
+        }
         imports.push(src);
         const clause = n.namedChildren.find((c) => c.type === "export_clause");
         if (clause) {
@@ -240,9 +247,11 @@ function resolveImport(from: string, spec: string, known: Set<string>, aliases?:
   return null;
 }
 
-const INDEXER_VERSION = "v9";
+const INDEXER_VERSION = "v10";
 /** Reexports (`export { x } from`) ficam na lista de bindings com este prefixo no nome local: ":" não existe em identificador, então não colide. */
 const REEXPORT = "export:";
+/** Nome local do export default do arquivo (binding sem módulo): ":" não existe em identificador. */
+const DEFAULT_EXPORT = "export-default:";
 /** Quem faz as chamadas soltas no corpo do módulo (scripts, setup, `if __name__ == "__main__"`). Só existe nos arquivos que têm alguma. */
 const TOP_NAME = "<módulo>";
 const TYPE_KINDS = new Set(["class", "interface", "struct", "trait", "enum", "module", "type"]);
@@ -479,9 +488,20 @@ async function indexProjectLocked(root: string, store: GraphStore, opts: IndexOp
     if (!bs) return [];
     const out: { file: string; name: string }[] = [];
     const named = bs.get(REEXPORT + name);
-    if (named) for (const tf of resolveAll(file, named.spec)) out.push(...definedAt(tf, named.imported === "default" ? name : named.imported, seen));
+    if (named) for (const tf of resolveAll(file, named.spec)) out.push(...definedAt(tf, named.imported === "default" ? (defaultNameOf(tf) ?? name) : named.imported, seen));
     if (!out.length) for (const [local, b] of bs) if (local.startsWith(`${REEXPORT}*:`)) for (const tf of resolveAll(file, b.spec)) out.push(...definedAt(tf, name, seen));
     return out;
+  };
+  /** Nome real do export default de `file` (seguindo `export { default } from` / `export { default as default }`). */
+  const defaultNameOf = (file: string, seen = new Set<string>()): string | null => {
+    if (seen.has(file)) return null;
+    seen.add(file);
+    const bs = bindingsOf.get(file);
+    const own = bs?.get(DEFAULT_EXPORT);
+    if (own) return own.imported;
+    const re = bs?.get(REEXPORT + "default");
+    if (re) for (const tf of resolveAll(file, re.spec)) { const n = re.imported === "default" ? defaultNameOf(tf, seen) : re.imported; if (n) return n; }
+    return null;
   };
   const lookupVia = (file: string, name: string) => definedAt(file, name).flatMap((t) => lookup(t.file, t.name));
 
@@ -504,7 +524,7 @@ async function indexProjectLocked(root: string, store: GraphStore, opts: IndexOp
         const tfs = resolveAll(file, b.spec);
         if (!tfs.length && !b.spec.startsWith(".")) return []; // pacote externo (não é relativo nem alias do projeto)
         const want = b.imported === "default" ? callee : b.imported;
-        let ids = tfs.flatMap((tf) => lookupVia(tf, want));
+        let ids = tfs.flatMap((tf) => lookupVia(tf, b.imported === "default" ? (defaultNameOf(tf) ?? callee) : b.imported));
         if (!ids.length && !jsLike(file)) ids = tfs.flatMap((tf) => lookupShort(tf, want));
         return ids.length ? ids : heuristic(file, callee, false); // re-export/barrel: cai no fallback
       }

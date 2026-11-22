@@ -54,26 +54,25 @@ export class TurnTimer {
   }
 }
 
-/** Acrescenta uma linha; mantém só as últimas KEEP (o arquivo nunca cresce sem limite). Falha de disco nunca derruba o turno. */
+/**
+ * Acrescenta uma linha; mantém só as últimas KEEP (o arquivo nunca cresce sem limite). Falha de disco nunca derruba o turno.
+ * A gravação é um append (atômico para uma linha pequena, seguro com duas janelas abertas). O corte, quando precisa, lê por
+ * um único descritor e troca o arquivo por um temporário (rename): um crash no meio deixa o histórico antigo, nunca vazio.
+ */
 export function recordTiming(t: TurnTiming, file = timingFile()): void {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    // Um único descritor para medir, ler e reescrever: checar o tamanho por caminho e depois ler por caminho deixa o arquivo
-    // mudar no meio (CodeQL: corrida entre checar e usar). Sem O_APPEND, porque o Windows não deixa truncar um descritor assim.
-    const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
+    fs.appendFileSync(file, JSON.stringify(t) + "\n", { mode: 0o600 });
+    const fd = fs.openSync(file, "r");
+    let text: string | null = null;
     try {
-      const line = Buffer.from(JSON.stringify(t) + "\n");
-      let size = fs.fstatSync(fd).size;
-      fs.writeSync(fd, line, 0, line.length, size);
-      size += line.length;
-      if (size > KEEP * 600) {
-        const buf = Buffer.alloc(size);
-        fs.readSync(fd, buf, 0, size, 0);
-        const kept = Buffer.from(buf.toString("utf8").split("\n").filter(Boolean).slice(-KEEP).join("\n") + "\n");
-        fs.ftruncateSync(fd, 0);
-        fs.writeSync(fd, kept, 0, kept.length, 0);
-      }
+      const size = fs.fstatSync(fd).size; // mesmo descritor: o tamanho medido é o do que se lê (sem corrida entre checar e usar)
+      if (size > KEEP * 600) { const buf = Buffer.alloc(size); fs.readSync(fd, buf, 0, size, 0); text = buf.toString("utf8"); }
     } finally { fs.closeSync(fd); }
+    if (text === null) return;
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, text.split("\n").filter(Boolean).slice(-KEEP).join("\n") + "\n", { mode: 0o600 });
+    fs.renameSync(tmp, file);
   } catch { /* diagnóstico é opcional */ }
 }
 
