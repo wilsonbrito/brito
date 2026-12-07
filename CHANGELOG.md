@@ -1,5 +1,24 @@
 # Changelog
 
+## Não lançado
+
+### Added
+- **Desktop: renomear, fixar e arquivar sessões.** Clique no título (ou dê dois cliques na sessão) para renomear; o botão direito abre Renomear, Fixar, Arquivar e Apagar. O botão da linha agora arquiva em vez de apagar, e apagar pede confirmação. Arquivar encerra o backend; a conversa volta ao enviar uma mensagem.
+- **Desktop: fila de mensagens.** Enter enquanto o Brito trabalha põe a mensagem na fila, que sai quando ele termina. Ao interromper, a fila volta para o campo.
+- **Desktop: perguntas com botões.** A tool `ask_user` mostra as opções num cartão (ou você digita a resposta). Substitui, no app, o `AskUserQuestion` do claude CLI, que precisa de terminal. A lista de tarefas (`todo_write`) passa a funcionar também com a assinatura.
+- **Desktop: o plano aparece formatado num cartão**, com Aprovar e Pedir ajustes.
+- **Desktop: painel Alterações**, com o diff do git desde o último commit e os arquivos novos. Só leitura.
+- **Desktop: notificações** quando termina ou precisa de você com a janela fora de foco (desligue em Configurar) e botão para copiar a resposta inteira.
+
+### Fixed
+- **Desktop: Enter com o Brito trabalhando interrompia a tarefa e descartava o texto digitado.** Agora só o botão ■ e o Esc interrompem.
+- **Desktop: o pedido de permissão de outra sessão não aparecia ao abri-la**, e a tarefa ficava parada. Interromper também libera pedidos pendentes.
+- **Desktop: um pedido de permissão que surgia enquanto você digitava recebia o foco**, e o Enter seguinte o aprovava.
+- **Desktop: `/learn` deixava a sessão em "Trabalhando" para sempre**, e uma mensagem enviada durante a reflexão se perdia.
+
+### Changed
+- Protocolo do app com a CLI: 4 → 5 (eventos `question` e `idle`, mensagem `answer`). Atualize os dois juntos.
+
 ## 0.20.3 — 2026-11-16
 
 ### Fixed

@@ -20,8 +20,8 @@
       <button id="settings-btn" title="Configurações e consumo do plano">⚙ Configurar</button>
     </aside>
     <main>
-      <header id="topbar"><span id="title">Brito</span><span id="meta"></span>
-        <nav id="panel-btns"><button data-panel="skills">Skills</button><button data-panel="agents">Agentes</button><button data-panel="graph">Grafo</button><button data-panel="memory">Memória</button><button data-panel="files">Arquivos</button><button data-panel="tree">Árvore</button><button data-panel="treeviz">Árvore visual <span class="beta">beta</span></button></nav>
+      <header id="topbar"><span id="title" title="Clique para renomear">Brito</span><span id="meta"></span>
+        <nav id="panel-btns"><button data-panel="skills">Skills</button><button data-panel="agents">Agentes</button><button data-panel="graph">Grafo</button><button data-panel="memory">Memória</button><button data-panel="files">Arquivos</button><button data-panel="changes">Alterações</button><button data-panel="tree">Árvore</button><button data-panel="treeviz">Árvore visual <span class="beta">beta</span></button></nav>
       </header>
       <section id="panel" hidden>
         <div id="panel-head"><div id="panel-tabs"></div><input id="panel-q" placeholder="Buscar…" autocomplete="off" /><button id="panel-x" title="Fechar (Esc)">✕</button></div>
@@ -30,6 +30,8 @@
       <section id="chat"><div id="messages"></div></section>
       <footer>
         <div id="todos" hidden></div>
+        <div id="queue"></div>
+        <div id="ask" hidden></div>
         <div id="pop" hidden></div>
         <div id="composer">
           <textarea id="input" rows="1" placeholder="O que vamos construir?"></textarea>
@@ -82,6 +84,7 @@
   <script src="editor.bundle.js"></script>
   <script src="app.js"></script>
   <script src="panels.js"></script>
+  <script src="changes.js"></script>
   <script src="tree.js"></script>
   <script src="treeviz.js"></script>
   <script src="preview.js"></script>

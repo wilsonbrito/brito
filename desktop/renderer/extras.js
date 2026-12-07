@@ -29,8 +29,11 @@ function exportMarkdown() {
 const palCommands = () => [
   { name: "Nova sessão", hint: "Ctrl+N", run: () => newSession() },
   { name: "Adicionar projeto…", run: () => addProject() },
+  { name: "Renomear sessão", run: () => startRename(active(), $("title")) },
+  { name: "Fixar ou desafixar sessão", run: () => pinSession(state.activeId) },
+  { name: "Arquivar sessão", run: () => archiveSession(state.activeId) },
   { name: "Limpar conversa (/clear)", run: () => clearSession() },
-  ...["skills", "agents", "graph", "memory", "files"].map((p) => ({ name: `Abrir painel: ${PANELS[p]}`, run: () => openPanel(p) })),
+  ...["skills", "agents", "graph", "memory", "files", "changes"].map((p) => ({ name: `Abrir painel: ${PANELS[p]}`, run: () => openPanel(p) })),
   { name: "Alternar tema", run: cycleTheme },
   { name: "Exportar conversa (.md)", run: exportMarkdown },
 ];
@@ -39,7 +42,7 @@ function palItems(q) {
   q = q.toLowerCase().trim();
   const cmds = palCommands().filter((c) => !q || c.name.toLowerCase().includes(q));
   const sess = state.sessions.filter((s) => q && matchesSession(s, q)).slice(0, 12)
-    .map((s) => ({ name: s.title, hint: projectOf(s)?.name ?? "", run: () => { state.activeId = s.id; persist(); renderAll(); } }));
+    .map((s) => ({ name: s.title, hint: projectOf(s)?.name ?? "", run: () => openSession(s.id) }));
   return [...cmds, ...sess];
 }
 function drawPalette() {

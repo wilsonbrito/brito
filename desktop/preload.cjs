@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("brito", {
   pickFolder: () => ipcRenderer.invoke("pickFolder"),
   listDir: (root, rel) => ipcRenderer.invoke("fs:list", { root, rel }),
   readFile: (root, rel) => ipcRenderer.invoke("fs:read", { root, rel }),
+  gitChanges: (root) => ipcRenderer.invoke("git:changes", { root }),
   env: () => ipcRenderer.invoke("env"),
   start: (sessionId, root, claudeId) => ipcRenderer.invoke("backend:start", { sessionId, root, claudeId }),
   write: (sessionId, msg) => ipcRenderer.send("backend:write", { sessionId, msg }),
@@ -22,5 +23,7 @@ contextBridge.exposeInMainWorld("brito", {
     openPage: () => ipcRenderer.invoke("update:page"),
     onProgress: (cb) => ipcRenderer.on("update:progress", (_e, p) => cb(p)),
   },
+  notify: (sessionId, title, body) => ipcRenderer.send("notify", { sessionId, title, body }),
+  onOpen: (cb) => ipcRenderer.on("brito:open", (_e, id) => cb(id)),
   onEvent: (cb) => ipcRenderer.on("brito:event", (_e, p) => cb(p.sessionId, p.ev)),
 });
