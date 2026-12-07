@@ -62,6 +62,7 @@ function openSession(id) {
   if (!state.sessions.some((s) => s.id === id)) return;
   state.activeId = id;
   persist(); renderAll();
+  if (panelId === "changes") refreshPanel(); // o diff é do projeto da sessão aberta
 }
 
 /** Encerra o backend do chat; a conversa continua salva e é retomada na próxima mensagem. */
@@ -576,6 +577,7 @@ async function ensureBackend(s) {
   if (r.backend === "on") return true;
   r.backend = "starting"; renderTop();
   const res = await api.start(s.id, projectOf(s).path, s.claudeId);
+  if (rt.get(s.id) !== r) return false; // arquivado ou apagado enquanto abria: o encerramento não é um erro
   if (!res.ok) { r.backend = "off"; note(s, "error", res.error); return false; }
   r.backend = "on";
   api.write(s.id, { t: "config", ...s.settings });

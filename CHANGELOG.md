@@ -1,6 +1,6 @@
 # Changelog
 
-## Não lançado
+## 0.21.0 — 2026-12-07
 
 ### Added
 - **Desktop: renomear, fixar e arquivar sessões.** Clique no título (ou dê dois cliques na sessão) para renomear; o botão direito abre Renomear, Fixar, Arquivar e Apagar. O botão da linha agora arquiva em vez de apagar, e apagar pede confirmação. Arquivar encerra o backend; a conversa volta ao enviar uma mensagem.
