@@ -102,7 +102,6 @@ const fmtEst = (m) => (m.tokensIn || m.tokensOut ? `~${treeFmtTok(m.tokensIn)} e
 /** `/arvore [--slm|--hibrido|--claude|--demo] [--gens N] pergunta`: roda a árvore pelo chat e entrega a resposta final nele. */
 async function runTreeCommand(s, line) {
   const r = runtime(s.id);
-  composerInput.value = ""; autosize();
   if (r.busy) return;
   let rest = line.replace(/^\/arvore\s*/, ""), mode = "auto", gens;
   const flags = { "--slm": "slm", "--hibrido": "hybrid", "--híbrido": "hybrid", "--claude": "claude", "--demo": "demo" };
@@ -115,9 +114,10 @@ async function runTreeCommand(s, line) {
   const question = rest.trim();
   s.items.push({ k: "user", text: line });
   if (!question) { note(s, "warn", "Uso: /arvore [--slm|--hibrido|--claude|--demo] [--gens 1-3] pergunta. Sem opção, usa SLM + Claude (híbrido) se o SLM estiver baixado, senão o Claude."); return renderAll(); }
-  if (s.title === "Nova sessão") s.title = question.slice(0, 48);
+  s.archived = false;
+  if (!s.renamed && s.title === "Nova sessão") s.title = question.slice(0, 48);
   s.updated = Date.now(); r.busy = true; renderAll();
-  if (!(await ensureBackend(s))) { r.busy = false; renderAll(); return; }
+  if (!(await backendFor(s))) return;
   r.chatTree = { id: "chat-" + Date.now(), item: null };
   api.write(s.id, { t: "tree", id: r.chatTree.id, question, mode, chat: true, ...(gens ? { gens } : {}) });
 }
@@ -149,7 +149,7 @@ function chatTreeUpdate(s, r, snap) {
     if (snap.usage) lines.push("", "_" + usageLine(snap.usage) + " · " + snap.phase + "_");
     s.items.push({ k: "text", text: lines.join("\n"), open: false });
   }
-  r.busy = false; r.chatTree = null; persist();
+  r.chatTree = null; persist(); settle(s);
 }
 
 function onTreeEvent(sessionId, ev) {

@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } from "electron";
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitChanges } from "./changes.mjs";
 import { listDir, readPreview, savePasted, writeStore } from "./files.mjs";
 import { RELEASES_URL, download, evaluate, fetchLatest, hostArch } from "./updater.mjs";
 
@@ -74,6 +75,8 @@ function startBackend(sessionId, root, claudeId) {
   const rt = backendRuntime();
   const key = loadKey();
   const child = spawn(rt.bin, args, { cwd: root, env: { ...process.env, ...rt.env, ...(key ? { [KEY_ENV]: key } : {}) }, stdio: ["pipe", "pipe", "pipe"] });
+  // um backend já descartado (chat arquivado e reaberto) não pode mexer no estado do que o substituiu
+  const current = () => backends.get(sessionId)?.child === child;
   let resolveReady, rejectReady, isReady = false;
   const ready = new Promise((res, rej) => { resolveReady = res; rejectReady = rej; });
   let buf = "", err = "";
@@ -85,6 +88,7 @@ function startBackend(sessionId, root, claudeId) {
       if (!line.startsWith("@@")) continue;
       try {
         const ev = JSON.parse(line.slice(2));
+        if (!current()) continue;
         if (ev.t === "endpointResult") { endpointWaiters.get(sessionId)?.(ev); endpointWaiters.delete(sessionId); continue; }
         if (ev.t === "ready" && !isReady) { isReady = true; resolveReady(ev); }
         send(sessionId, ev);
@@ -92,12 +96,13 @@ function startBackend(sessionId, root, claudeId) {
     }
   });
   child.stderr.on("data", (d) => { err += d.toString(); });
-  child.on("error", (e) => { rejectReady(e); send(sessionId, { t: "error", msg: `não consegui iniciar o backend: ${e.message}` }); });
+  child.on("error", (e) => { rejectReady(e); if (current()) send(sessionId, { t: "error", msg: `não consegui iniciar o backend: ${e.message}` }); });
   child.on("close", (code) => {
-    backends.delete(sessionId);
+    const wasCurrent = current();
+    if (wasCurrent) backends.delete(sessionId);
     // o fim do stderr tem a mensagem do erro; o começo, no Node do Electron, é só o fonte minificado do node_init
     if (!isReady) rejectReady(new Error(err.trim().slice(-500) || `backend saiu (${code})`));
-    send(sessionId, { t: "closed", code, ...(code ? { stderr: err.trim().slice(-600) } : {}) });
+    if (wasCurrent) send(sessionId, { t: "closed", code, ...(code ? { stderr: err.trim().slice(-600) } : {}) });
   });
   backends.set(sessionId, { child, ready });
   return ready;
@@ -120,6 +125,10 @@ ipcMain.handle("paste:save", (_e, { name, mime, data }) => {
   catch (e) { return { ok: false, error: String(e?.message ?? e) }; }
 });
 ipcMain.handle("fs:list", (_e, { root, rel }) => guarded(root, () => listDir(root, rel)));
+ipcMain.handle("git:changes", async (_e, { root }) => {
+  const r = guarded(root, () => gitChanges(root));
+  return r.ok ? { ok: true, data: await r.data } : r;
+});
 ipcMain.handle("fs:read", (_e, { root, rel }) => guarded(root, () => readPreview(root, rel)));
 
 let storeMtime = null; // mtime do desktop.json quando o app o leu/gravou: se mudar por fora, a versão externa vai para backup
@@ -141,7 +150,23 @@ ipcMain.handle("backend:start", async (_e, { sessionId, root, claudeId }) => {
   try { return { ok: true, ready: await startBackend(sessionId, root, claudeId) }; } catch (e) { return { ok: false, error: String(e.message ?? e) }; }
 });
 ipcMain.on("backend:write", (_e, { sessionId, msg }) => write(sessionId, msg));
-ipcMain.on("backend:stop", (_e, sessionId) => { write(sessionId, { t: "quit" }); });
+ipcMain.on("backend:stop", (_e, sessionId) => {
+  write(sessionId, { t: "abort" }); // senão o claude em andamento ficaria órfão
+  write(sessionId, { t: "quit" });
+  backends.delete(sessionId);
+});
+const shown = new Set(); // sem referência, a notificação é coletada e o clique se perde
+ipcMain.on("notify", (_e, { sessionId, title, body }) => {
+  if (!live() || win.isFocused()) return;
+  if (process.platform === "darwin") app.dock?.bounce("informational"); else win.flashFrame(true);
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title: String(title), body: String(body) });
+  shown.add(n);
+  n.on("click", () => { shown.delete(n); if (!live()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send("brito:open", sessionId); });
+  n.on("close", () => shown.delete(n));
+  n.on("failed", (_ev, e) => { shown.delete(n); console.error("notificação falhou:", e); });
+  n.show();
+});
 // Endpoint próprio: o backend valida, testa e grava o perfil (sem chave); aqui a chave é guardada cifrada.
 const endpointCall = (sessionId, msg) => new Promise((resolve) => {
   if (!backends.has(sessionId)) return resolve({ ok: false, msg: "sessão sem backend ativo" });

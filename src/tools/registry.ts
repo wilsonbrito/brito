@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type Anthropic from "@anthropic-ai/sdk";
 import type { GraphStore } from "../graph/store.js";
+import type { Question } from "./question.js";
 import { perms } from "../permissions.js";
 import { decide, loadRules } from "../rules.js";
 import type { Todo } from "../util/todos.js";
@@ -9,7 +10,9 @@ export interface ToolContext {
   root: string;
   graph: GraphStore;
   /** `force` ignora atalhos de aprovação automática (ex.: aprovação de plano) */
-  ask: (question: string, opts?: { force?: boolean }) => Promise<boolean>;
+  ask: (question: string, opts?: { force?: boolean; plan?: string }) => Promise<boolean>;
+  /** pergunta com opções na janela do app (null = sem resposta); ausente fora dele */
+  question?: (q: Question) => Promise<string | null>;
   /** reindexa incrementalmente (só arquivos alterados) */
   sync: () => Promise<void>;
   /** true após edições/comandos que podem ter mudado o código */

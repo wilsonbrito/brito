@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { execFileSync } from "node:child_process";
+import "../tools/interact.js";
+import type { Question } from "../tools/question.js";
 import { PROTOCOL, type CommandInfo } from "./protocol.js";
 import { Panels, graphRootFor } from "./panels.js";
 import { randomUUID } from "node:crypto";
@@ -58,7 +60,7 @@ import type { ToolContext } from "../tools/registry.js";
 
 /**
  * Backend do app desktop, controlado por JSON em linhas.
- * stdin  → {t:"send",text} {t:"abort"} {t:"approve",id,allow,scope?:"session"|"project"} {t:"config",model?,effort?,mode?,orch?} {t:"reset"} {t:"query"} {t:"action"} {t:"quit"}
+ * stdin  → {t:"send",text} {t:"abort"} {t:"approve",id,allow,scope?:"session"|"project"} {t:"answer",id,text} {t:"config",model?,effort?,mode?,orch?} {t:"reset"} {t:"query"} {t:"action"} {t:"quit"}
  * stdout → linhas "@@{json}" (qualquer outra linha, como logs perdidos, a janela ignora).
  * Motor: perfil de endpoint (ex.: Qwen) ou ANTHROPIC_API_KEY usam o loop próprio (como o `brito` no terminal); sem
  * nada disso, o `claude` CLI (assinatura). Se o Claude cai por conta/capacidade (ou nem há conta), segue no qwen.
@@ -187,12 +189,18 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
   const sessionAllow = new Set<string>(projectAllow);
   emit({ t: "hello", protocol: PROTOCOL });
   const kindOf = (text: string) => text.split(/[:\s]/, 1)[0].toLowerCase();
-  const ask = (text: string, opts?: { force?: boolean }) =>
+  const ask = (text: string, opts?: { force?: boolean; plan?: string }) =>
     (perms.mode === "bypass" || sessionAllow.has(kindOf(text))) && !opts?.force ? Promise.resolve(true) : new Promise<boolean>((resolve) => {
       const id = randomUUID();
       pending.set(id, { resolve, kind: opts?.force ? "" : kindOf(text) });
-      emit({ t: "approval", id, text, force: !!opts?.force, kind: kindOf(text) });
+      emit({ t: "approval", id, text, force: !!opts?.force, kind: kindOf(text), ...(opts?.plan !== undefined ? { plan: opts.plan } : {}) });
     });
+  const questions = new Map<string, (a: string | null) => void>();
+  const question = (q: Question) => new Promise<string | null>((resolve) => {
+    const id = randomUUID();
+    questions.set(id, resolve);
+    emit({ t: "question", id, ...q });
+  });
 
   // Na pasta pessoal (projeto "Home") indexar tudo seria enorme e inútil: sem índice ali.
   const isHome = path.resolve(root) === path.resolve(os.homedir());
@@ -221,7 +229,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
     emit({ t: "info", msg: "sincronizando grafo…" });
     try { await sync(); } catch (e: any) { emit({ t: "warn", msg: `grafo indisponível: ${e?.message ?? e}` }); }
     try { notes = Number((await graph.run("MATCH (s:Note) RETURN count(s) AS n"))[0].n); } catch { /* sem notas */ }
-    const ctx: ToolContext = { root, graph, ask, sync, dirty: false, loadedSkills: o.loadedSkills ?? new Set(), model: () => agent.model };
+    const ctx: ToolContext = { root, graph, ask, question, sync, dirty: false, loadedSkills: o.loadedSkills ?? new Set(), model: () => agent.model };
     const fallback = o.fallback ?? newFallbackState(model);
     const system = memoSystem(
       () => systemKey(root, perms.mode === "plan", syms + notes === 0) + `|${orch.on}|${orch.on ? profileFor(root) : ""}`,
@@ -294,7 +302,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
       engine = await buildApiEngine(opening.name, { fallback, engineLabel: () => NO_ANTHROPIC, session });
     } else engine = await buildApiEngine(startModel, { session });
   } else {
-    const approval = startApprovalServer({ ask }, root);
+    const approval = startApprovalServer({ ask, question }, root);
     closeApproval = approval.close;
     // O banco aceita um único processo com escrita: indexa, lê as stats e solta o banco para o servidor MCP.
     if (!isHome) try {
@@ -306,7 +314,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
       await graph.close();
     } catch (e: any) { emit({ t: "warn", msg: `grafo indisponível: ${e?.message ?? e}` }); }
     const session = new ClaudeSession({
-      root, approvalSock: approval.path, stats: graphStatsLine(syms, notes, "start"), sink,
+      root, desktopUi: true, approvalSock: approval.path, stats: graphStatsLine(syms, notes, "start"), sink,
       mcpCommand: { command: process.execPath, args: [...process.execArgv, process.argv[1], "mcp-serve", "-d", root] },
       // Dentro do Electron o executável é o próprio app: este env o faz agir como Node nos filhos (claude → mcp-serve).
       env: process.versions.electron || process.env.ELECTRON_RUN_AS_NODE ? { ELECTRON_RUN_AS_NODE: "1" } : undefined,
@@ -389,6 +397,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
           const primary = fb.active ? fb.primary : engine.model;
           const lines = renderFallback(fb, engine.model, engine.engineLabel(primary), fallbackStatus(primary, process.env));
           sink.turnStart(); sink.text("```\n" + lines.join("\n") + "\n```"); sink.textEnd(); sink.turnEnd(true);
+          emit({ t: "idle" });
           return;
         }
         // /nome de uma skill: mesma invocação do REPL (skill_load + contexto).
@@ -430,6 +439,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
         } finally {
           busy = false;
           emit({ t: "usage", ...engine.stats(), slm: slmUsage(), tokens: periods(readLedger()), hybrid: hybridInfo(), model: engine.model, sessionId: engine.sessionId, fallback: engine.fallback.active, chip: chipOf(engine.model, engine.fallback) });
+          emit({ t: "idle" });
         }
         break;
       }
@@ -472,7 +482,14 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
         break;
       }
       case "treeStop": treeRun?.abort(); break;
-      case "abort": engine.abort(); treeRun?.abort(); localRun?.abort(); break;
+      case "abort":
+        engine.abort(); treeRun?.abort(); localRun?.abort();
+        // um pedido em aberto prenderia o turno interrompido para sempre
+        for (const p of pending.values()) p.resolve(false);
+        pending.clear();
+        for (const resolve of questions.values()) resolve(null);
+        questions.clear();
+        break;
       case "query": {
         let data: unknown = [];
         try {
@@ -513,6 +530,7 @@ export async function serveDesktop(root: string, resumeId?: string): Promise<voi
         p?.resolve(!!m.allow); pending.delete(m.id);
         break;
       }
+      case "answer": questions.get(m.id)?.(typeof m.text === "string" && m.text.trim() ? m.text : null); questions.delete(m.id); break;
       case "config": {
         if (typeof m.model === "string") engine.setModel(m.model ? MODEL_ALIASES[m.model] ?? m.model : ""); // vazio = modelo/perfil salvo
         if (m.effort !== undefined) engine.effort = isEffort(m.effort) ? m.effort : "";

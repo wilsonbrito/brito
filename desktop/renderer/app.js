@@ -19,11 +19,13 @@ function toggleEditorMode() { editorMode = !editorMode; applyEditorMode(); compo
 const api = window.brito;
 
 let state = { projects: [], sessions: [], activeId: null, settings: { model: "", effort: "", mode: "manual", orch: "", work: "claude", profile: "auto" } };
-const rt = new Map(); // sessionId → { busy, backend: "off"|"starting"|"on", usage, approvals: [] }
+const rt = new Map(); // sessionId → { busy, backend: "off"|"starting"|"on", usage, approvals: [], questions: [], queue: [] }
 const openFolds = new Set();
 let filter = "";
+let showArchived = false;
+let renaming = null; // { host, finish } enquanto um título está em edição: os renders não podem destruir o campo
 
-const runtime = (id) => { if (!rt.has(id)) rt.set(id, { busy: false, backend: "off", usage: null, approvals: [] }); return rt.get(id); };
+const runtime = (id) => { if (!rt.has(id)) rt.set(id, { busy: false, backend: "off", usage: null, approvals: [], questions: [], queue: [] }); return rt.get(id); };
 const active = () => state.sessions.find((s) => s.id === state.activeId);
 const projectOf = (s) => state.projects.find((p) => p.path === s.project);
 const uid = () => crypto.randomUUID();
@@ -54,12 +56,104 @@ async function addProject() {
   newSession(dir);
 }
 
-function deleteSession(id) {
-  api.stop(id);
-  state.sessions = state.sessions.filter((s) => s.id !== id);
-  if (state.activeId === id) state.activeId = state.sessions[0]?.id ?? null;
+const firstOpen = () => state.sessions.filter((s) => !s.archived).sort((a, b) => b.updated - a.updated)[0]?.id ?? null;
+
+function openSession(id) {
+  if (!state.sessions.some((s) => s.id === id)) return;
+  state.activeId = id;
+  persist(); renderAll();
+  if (panelId === "changes") refreshPanel(); // o diff é do projeto da sessão aberta
+}
+
+/** Encerra o backend do chat; a conversa continua salva e é retomada na próxima mensagem. */
+function stopBackend(s) {
+  api.stop(s.id);
+  closeItems(s);
+  rt.delete(s.id);
+}
+
+function leaveSession(id) {
+  if (state.activeId === id) state.activeId = firstOpen();
   if (!state.activeId) return newSession();
   persist(); renderAll();
+}
+
+function deleteSession(id) {
+  const s = state.sessions.find((x) => x.id === id);
+  if (!s || !confirm(`Apagar "${s.title}"? Não dá para desfazer.`)) return;
+  stopBackend(s);
+  state.sessions = state.sessions.filter((x) => x.id !== id);
+  leaveSession(id);
+}
+
+function archiveSession(id) {
+  const s = state.sessions.find((x) => x.id === id);
+  if (!s) return;
+  if (s.archived) { s.archived = false; persist(); renderAll(); return; }
+  if (runtime(id).busy && !confirm(`"${s.title}" ainda está trabalhando. Interromper e arquivar?`)) return;
+  stopBackend(s);
+  s.archived = true; s.pinned = false;
+  leaveSession(id);
+}
+
+function pinSession(id) {
+  const s = state.sessions.find((x) => x.id === id);
+  if (!s) return;
+  s.pinned = !s.pinned;
+  if (s.pinned) s.archived = false;
+  persist(); renderAll();
+}
+
+/** Troca o conteúdo de `host` por um campo de texto. Enter ou perder o foco salva; Esc ou vazio cancela. */
+function startRename(s, host) {
+  if (!s || renaming?.host === host) return;
+  renaming?.finish(true);
+  const input = el("input", "rename");
+  input.value = s.title;
+  input.maxLength = 120;
+  input.setAttribute("aria-label", "Nome da sessão");
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    renaming = null;
+    const title = input.value.replace(/\s+/g, " ").trim();
+    if (save && title && title !== s.title) { s.title = title; s.renamed = true; persist(); }
+    host.textContent = s.title;
+    renderTop();
+    // o clique que tirou o foco ainda está em curso: recriar a lista agora faria a linha clicada perder o clique
+    setTimeout(renderSidebar, 250);
+  };
+  input.onblur = () => finish(true);
+  input.onclick = input.ondblclick = input.oncontextmenu = (e) => e.stopPropagation();
+  input.onkeydown = (e) => {
+    if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+    e.preventDefault(); e.stopPropagation();
+    finish(e.key === "Enter");
+    composerInput.focus();
+  };
+  renaming = { host, finish };
+  host.replaceChildren(input);
+  input.focus(); input.select();
+}
+
+function renameInSidebar(id) {
+  const row = [...document.querySelectorAll(".sess")].find((r) => r.dataset.id === id);
+  if (row) startRename(state.sessions.find((s) => s.id === id), row.querySelector(".t"));
+}
+
+function closeMenu() { document.querySelector(".menu")?.remove(); }
+function openMenu(x, y, s) {
+  closeMenu();
+  const m = el("div", "menu");
+  const add = (label, fn, cls) => { const b = el("button", cls); b.textContent = label; b.onclick = () => { closeMenu(); fn(s.id); }; m.append(b); };
+  add("Renomear", renameInSidebar);
+  add(s.pinned ? "Desafixar" : "Fixar", pinSession);
+  add(s.archived ? "Desarquivar" : "Arquivar", archiveSession);
+  add("Apagar…", deleteSession, "danger");
+  document.body.append(m);
+  m.style.left = Math.min(x, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(y, innerHeight - m.offsetHeight - 8) + "px";
 }
 
 /** Busca no título e no texto de toda a conversa (mensagens, respostas e comandos). */
@@ -72,20 +166,46 @@ function matchesSession(s, q) {
 function sessionStatus(s) {
   const r = runtime(s.id);
   if (r.approvals.length) return ["approval", "Aguardando sua aprovação"];
+  if (r.questions.length) return ["approval", "Aguardando sua resposta"];
   if (r.busy) return ["busy", "Executando"];
   if (s.unread) return ["unread", "Resposta nova, ainda não lida"];
   if (s.lastError) return ["error", "A última execução terminou com erro"];
   return ["idle", "Parada"];
 }
 
+function sessionRow(s) {
+  const [st, stTip] = sessionStatus(s);
+  const row = el("div", "sess" + (s.id === state.activeId ? " on" : "") + (st === "unread" ? " unread" : ""), `<span class="st ${st}" title="${stTip}"></span><span class="t"></span><span class="d">${ago(s.updated)}</span><button class="del"></button>`);
+  row.dataset.id = s.id;
+  const t = row.querySelector(".t"), b = row.querySelector(".del");
+  t.textContent = t.title = s.title;
+  row.onclick = () => { if (s.id !== state.activeId) openSession(s.id); }; // redesenhar a linha ativa mataria o duplo clique
+  row.ondblclick = () => renameInSidebar(s.id);
+  row.oncontextmenu = (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, s); };
+  b.textContent = s.archived ? "↩" : "✓";
+  b.title = s.archived ? "Desarquivar" : "Arquivar";
+  b.ondblclick = (e) => e.stopPropagation();
+  b.onclick = (e) => { e.stopPropagation(); archiveSession(s.id); };
+  return row;
+}
+
 function renderSidebar() {
+  if (renaming && renaming.host !== $("title")) return; // o fim da edição redesenha
   const active = state.sessions.find((x) => x.id === state.activeId);
   if (active?.unread) active.unread = false; // abrir a sessão = leu
   const box = $("projects");
+  const top = box.scrollTop;
   box.innerHTML = "";
   const q = filter.toLowerCase();
+  const found = state.sessions.filter((s) => !q || matchesSession(s, q)).sort((a, b) => b.updated - a.updated);
+  const pinned = found.filter((s) => s.pinned && !s.archived);
+  if (pinned.length) {
+    const g = el("div", "proj", '<div class="proj-h"><span class="pi">◆</span><span>Fixados</span></div>');
+    g.append(...pinned.map(sessionRow));
+    box.append(g);
+  }
   for (const p of state.projects) {
-    const list = state.sessions.filter((s) => s.project === p.path && (!q || matchesSession(s, q))).sort((a, b) => b.updated - a.updated);
+    const list = found.filter((s) => s.project === p.path && !s.archived && !s.pinned);
     if (q && !list.length) continue;
     const g = el("div", "proj");
     if (p.color) g.style.setProperty("--pc", p.color);
@@ -97,16 +217,21 @@ function renderSidebar() {
     h.oncontextmenu = (e) => { e.preventDefault(); openStylePicker(p, h.querySelector(".edit")); };
     h.querySelector(".add").onclick = () => newSession(p.path);
     g.append(h);
-    for (const s of list) {
-      const [st, stTip] = sessionStatus(s);
-      const row = el("div", "sess" + (s.id === state.activeId ? " on" : "") + (st === "unread" ? " unread" : ""), `<span class="st ${st}" title="${stTip}"></span><span class="t"></span><span class="d">${ago(s.updated)}</span><button class="del" title="Apagar">✕</button>`);
-      row.querySelector(".t").textContent = s.title;
-      row.onclick = () => { state.activeId = s.id; persist(); renderAll(); };
-      row.querySelector(".del").onclick = (e) => { e.stopPropagation(); deleteSession(s.id); };
-      g.append(row);
-    }
+    g.append(...list.map(sessionRow));
     box.append(g);
   }
+  const archived = found.filter((s) => s.archived);
+  if (archived.length) {
+    const open = showArchived || !!q;
+    const g = el("div", "proj");
+    const h = el("button", "proj-h arch");
+    h.textContent = `${open ? "⌄" : "›"} Arquivados (${archived.length})`;
+    h.onclick = () => { showArchived = !showArchived; renderSidebar(); };
+    g.append(h);
+    if (open) g.append(...archived.map(sessionRow));
+    box.append(g);
+  }
+  box.scrollTop = top;
 }
 
 // ---------- conversa ----------
@@ -164,6 +289,13 @@ function toolEl(t, key) {
   return d;
 }
 
+function textEl(it) {
+  const d = el("div", "text", renderMarkdown(it.text));
+  const b = el("button", "copy whole"); b.textContent = "copiar"; b.title = "Copiar a resposta inteira"; b.raw = () => it.text;
+  d.append(b);
+  return d;
+}
+
 const nodeCache = new WeakMap(); // item (ou 1º item do grupo) → { ver, node }
 const cached = (anchor, ver, build) => {
   const c = nodeCache.get(anchor);
@@ -188,7 +320,7 @@ function renderMessages() {
       const it = s.items[i];
       const key = `${s.id}:${i}`;
       if (it.k === "user") nodes.push(cached(it, it.v, () => { const d = el("div", "user"); d.textContent = it.text; return d; })), i++;
-      else if (it.k === "text") nodes.push(cached(it, it.v, () => el("div", "text", renderMarkdown(it.text)))), i++;
+      else if (it.k === "text") nodes.push(cached(it, it.v, () => textEl(it))), i++;
       else if (it.k === "thinking") nodes.push(cached(it, `${it.v}:${openFolds.has(key)}`, () => { const p = el("div", "out"); p.textContent = it.text; return fold(key, "Pensou", p); })), i++;
       else if (it.k === "tool") {
         const group = [];
@@ -233,16 +365,31 @@ function renderTodos() {
   }
 }
 
+/** Trabalhando com o campo vazio, o botão interrompe; com texto, põe a mensagem na fila. */
+function renderComposer() {
+  const s = active();
+  const r = s && runtime(s.id);
+  const stop = !!r?.busy && !composerInput.value.trim();
+  const key = editorMode ? "Ctrl+Enter" : "Enter";
+  $("send").textContent = stop ? "■" : "↑";
+  $("send").classList.toggle("stop", stop);
+  $("send").title = stop ? "Interromper" : r?.busy ? `Enviar quando terminar (${key})` : `Enviar (${key})`;
+  $("queue").replaceChildren(...(r?.queue ?? []).map((text, n) => {
+    const d = el("div", "queued", '<span class="tag">Na fila</span><span class="t"></span><button title="Remover da fila">✕</button>');
+    d.children[1].textContent = text;
+    d.children[2].onclick = () => { r.queue.splice(n, 1); renderComposer(); };
+    return d;
+  }));
+}
+
 function renderTop() {
   if (typeof renderSkillsBadge === "function") renderSkillsBadge();
   renderTodos();
   const s = active();
   const r = s && runtime(s.id);
-  $("title").textContent = s?.title ?? "Brito";
+  if (renaming?.host !== $("title")) $("title").textContent = s?.title ?? "Brito";
+  renderComposer(); showApproval(); renderAsk();
   $("meta").textContent = s ? projectOf(s)?.path ?? "" : "";
-  $("send").textContent = r?.busy ? "■" : "↑";
-  $("send").classList.toggle("stop", !!r?.busy);
-  $("send").title = r?.busy ? "Interromper" : editorMode ? "Enviar (Ctrl+Enter)" : "Enviar (Enter)";
   const set = s?.settings ?? state.settings;
   $("mode").value = set.mode; $("model").value = set.model; $("effort").value = set.effort; $("orch").value = set.orch ?? "";
   { // o seletor "quem escreve" só existe com o Híbrido ligado; fora do padrão (Qwen local) o modo vira "personalizado"
@@ -331,8 +478,16 @@ function openStylePicker(p, anchor) {
 function renderAll() { applyProjectColor(); renderSidebar(); renderMessages(); renderTop(); }
 
 // ---------- backend ----------
-const PROTOCOL = 4; // igual a src/desktop/protocol.ts
+const PROTOCOL = 5; // igual a src/desktop/protocol.ts
 const note = (s, k, msg) => s.items.push({ k, msg });
+const notify = (s, body) => { if (state.notify !== false) api.notify(s.id, s.title, body); };
+/** O backend parou: nada na conversa continua "em andamento". */
+function closeItems(s) {
+  for (const t of s.items) {
+    if (t.k === "text" || t.k === "skill") t.open = false;
+    if (t.k === "tool" && !t.done) { t.done = true; t.isError = true; bump(t); }
+  }
+}
 
 /** Consulta ao backend (arquivos, comandos, modelos): resposta chega como evento "result" com o mesmo id. */
 const pendingQ = new Map();
@@ -386,7 +541,7 @@ function onEvent(sessionId, ev) {
     case "textEnd": { const l = s.items[s.items.length - 1]; if (l?.k === "text") l.open = false; break; }
     case "thinking": { const l = s.items[s.items.length - 1]; if (l?.k === "thinking") { l.text += ev.text; bump(l); } else s.items.push({ k: "thinking", text: ev.text }); break; }
     case "toolStart": s.items.push({ k: "tool", id: ev.id, name: ev.name, input: ev.input, done: false }); break;
-    case "toolEnd": { const t = s.items.find((x) => x.k === "tool" && x.id === ev.id); if (t) { t.done = true; t.isError = ev.isError; t.output = ev.output; bump(t); } break; }
+    case "toolEnd": { const t = s.items.find((x) => x.k === "tool" && x.id === ev.id); if (t) { t.done = true; t.isError = ev.isError; t.output = ev.output; bump(t); } if (sessionId === state.activeId) changesSoon(); break; }
     case "info": break;
     // reflexão pós-turno: "refletindo…" vira o resultado (cartão com nota por skill); o botão Skills mostra as pendentes
     case "skill": {
@@ -401,10 +556,16 @@ function onEvent(sessionId, ev) {
       break;
     }
     case "warn": case "error": if (ev.t === "error") s.lastError = true; note(s, ev.t, ev.msg); break;
-    case "approval": r.approvals.push(ev); if (sessionId === state.activeId) showApproval(); break;
-    case "turnEnd": r.busy = false; s.updated = Date.now(); if (sessionId !== state.activeId) s.unread = true; break;
+    case "approval":
+      if (ev.plan === "") ev.plan = s.items.findLast((x) => x.k === "text")?.text ?? ""; // o claude às vezes só escreve o plano na conversa
+      r.approvals.push(ev);
+      notify(s, ev.plan !== undefined ? "O plano está pronto para sua revisão." : "Precisa da sua permissão para continuar.");
+      break;
+    case "question": r.questions.push(ev); notify(s, ev.question); break;
+    case "idle": settle(s); break;
+    case "turnEnd": s.updated = Date.now(); if (sessionId !== state.activeId) s.unread = true; break;
     case "usage": r.usage = { contextTokens: ev.contextTokens, costUsd: ev.costUsd, contextWindow: ev.contextWindow, tokens: ev.usage, slm: ev.slm, hybrid: ev.hybrid }; r.model = ev.model; r.fallback = !!ev.fallback; r.chip = ev.chip; if (ev.sessionId) s.claudeId = ev.sessionId; break;
-    case "closed": r.backend = "off"; if (r.busy || (ev.code && ev.code !== 0)) note(s, "warn", `O backend encerrou${ev.code ? ` (código ${ev.code})` : ""}. Envie outra mensagem para reconectar; a conversa é retomada.${ev.stderr ? `\n${ev.stderr}` : ""}`); r.busy = false; for (const t of s.items) { if (t.k === "text" || t.k === "skill") t.open = false; if (t.k === "tool" && !t.done) { t.done = true; t.isError = true; bump(t); } } break;
+    case "closed": r.backend = "off"; if (r.busy || (ev.code && ev.code !== 0)) note(s, "warn", `O backend encerrou${ev.code ? ` (código ${ev.code})` : ""}. Envie outra mensagem para reconectar; a conversa é retomada.${ev.stderr ? `\n${ev.stderr}` : ""}`); r.busy = r.stopping = false; r.approvals = []; r.questions = []; r.chatTree = null; restoreQueue(s); closeItems(s); break;
   }
   persist();
   if (ev.t !== "text" && ev.t !== "thinking") renderSidebar();
@@ -416,31 +577,85 @@ async function ensureBackend(s) {
   if (r.backend === "on") return true;
   r.backend = "starting"; renderTop();
   const res = await api.start(s.id, projectOf(s).path, s.claudeId);
+  if (rt.get(s.id) !== r) return false; // arquivado ou apagado enquanto abria: o encerramento não é um erro
   if (!res.ok) { r.backend = "off"; note(s, "error", res.error); return false; }
   r.backend = "on";
   api.write(s.id, { t: "config", ...s.settings });
   return true;
 }
 
-async function sendMessage(text) {
+/** Abre o backend para entregar uma mensagem; false se não abriu, ou se o chat foi interrompido ou encerrado nesse meio-tempo. */
+async function backendFor(s) {
+  const r = runtime(s.id);
+  const ok = await ensureBackend(s);
+  if (rt.get(s.id) !== r) return false; // arquivado ou apagado enquanto o backend abria
+  if (ok && !r.stopping) return true;
+  if (ok) note(s, "warn", "⏹ interrompido");
+  r.busy = r.stopping = false;
+  restoreQueue(s);
+  persist(); renderAll();
+  return false;
+}
+
+function sendMessage(text) {
   const s = active();
   if (!s || !text.trim()) return;
   const r = runtime(s.id);
-  if (r.busy) return;
+  if (r.busy) { r.queue.push(text); renderComposer(); return; }
+  deliver(s, text);
+}
+
+async function deliver(s, text) {
+  if (/^\/arvore(\s|$)/.test(text.trim())) return runTreeCommand(s, text.trim());
+  const r = runtime(s.id);
   s.items.push({ k: "user", text });
-  if (s.title === "Nova sessão") s.title = text.replace(/\s+/g, " ").slice(0, 48);
+  if (!s.renamed && s.title === "Nova sessão") s.title = text.replace(/\s+/g, " ").slice(0, 48);
+  s.archived = false;
   s.updated = Date.now();
-  r.busy = true;
-  renderAll();
-  if (!(await ensureBackend(s))) { r.busy = false; renderAll(); return; }
-  api.write(s.id, { t: "send", text });
+  r.busy = true; r.stopping = false;
+  persist(); renderAll();
+  if (await backendFor(s)) api.write(s.id, { t: "send", text });
+}
+
+/** O pedido acabou de vez: sai a próxima mensagem da fila ou, sem fila, o aviso de que terminou. */
+function settle(s) {
+  const r = runtime(s.id);
+  const stopped = r.stopping;
+  r.busy = r.stopping = false; r.approvals = []; r.questions = [];
+  if (s.id === state.activeId) changesSoon();
+  const next = r.queue.shift();
+  if (next !== undefined) { deliver(s, next); return; }
+  if (stopped) return;
+  const last = s.items.findLast((x) => ["text", "error"].includes(x.k));
+  notify(s, last?.k === "text" ? last.text.replace(/\s+/g, " ").slice(0, 140) : last ? "Parou com erro." : "Terminou.");
+}
+
+/** Ao interromper (ou se o backend cair) a fila volta para o campo, em vez de sair sozinha ou se perder. */
+function restoreQueue(s) {
+  const r = runtime(s.id);
+  if (!r.queue.length || s.id !== state.activeId) return; // em outro chat fica na fila, visível ao abrir
+  composerInput.value = [...r.queue, composerInput.value].filter(Boolean).join("\n\n");
+  r.queue = [];
+  autosize();
+}
+
+function interrupt() {
+  const s = active();
+  runtime(s.id).stopping = true;
+  restoreQueue(s);
+  api.write(s.id, { t: "abort" });
+  renderTop();
 }
 
 // ---------- aprovação ----------
+let approvalKey = ""; // só redesenha quando muda o pedido
 function showApproval() {
   const s = active();
-  const r = s && runtime(s.id);
-  const a = r?.approvals[0];
+  const first = s && runtime(s.id).approvals[0];
+  const a = first && first.plan === undefined ? first : null; // o plano tem cartão próprio (renderAsk)
+  const key = a?.id ?? "";
+  if (key === approvalKey) return;
+  approvalKey = key;
   $("modal").hidden = !a;
   if (a) {
     $("allow-session").hidden = $("allow-project").hidden = !!a.force; // plano/skill sempre perguntam
@@ -452,15 +667,73 @@ function showApproval() {
       d.textContent = l || " ";
       box.append(d);
     }
-    $("allow").focus();
+    // quem está digitando não pode aprovar sem querer com o próximo Enter
+    if (!document.activeElement?.matches("input, textarea, [contenteditable=true]")) $("allow").focus();
   }
 }
 function answer(allow, scope) {
   const s = active();
   const a = runtime(s.id).approvals.shift();
   if (a) api.write(s.id, { t: "approve", id: a.id, allow, ...(scope && !a.force ? { scope } : {}) });
-  showApproval();
+  showApproval(); renderAsk();
   renderSidebar();
+}
+
+// ---------- perguntas e plano (cartão acima do campo) ----------
+let askKey = ""; // idem: recriar o cartão a cada evento perderia as opções marcadas
+function renderAsk() {
+  const s = active();
+  const r = s && runtime(s.id);
+  const q = r?.questions[0];
+  const plan = !q && r?.approvals[0]?.plan !== undefined ? r.approvals[0] : null;
+  const key = (q ?? plan)?.id ?? "";
+  if (key === askKey) return;
+  askKey = key;
+  const box = $("ask");
+  box.replaceChildren();
+  box.hidden = !key;
+  document.querySelector("footer").classList.toggle("asking", !!key); // fica por cima de um painel aberto
+  if (!key) return;
+  const title = el("div", "q");
+  title.textContent = q ? q.question : "O plano está pronto. Posso executar?";
+  const row = el("div", "row");
+  const add = (label, fn, cls) => { const b = el("button", cls); b.textContent = label; b.onclick = fn; row.append(b); };
+  box.append(title);
+  if (q) {
+    const picked = new Set();
+    for (const o of q.options) {
+      const b = el("button", "opt", "<span></span><small></small>");
+      b.children[0].textContent = o.label; b.children[1].textContent = o.description ?? "";
+      b.onclick = () => {
+        if (!q.multi) return answerQuestion(o.label);
+        picked.has(o.label) ? picked.delete(o.label) : picked.add(o.label);
+        b.classList.toggle("on", picked.has(o.label));
+      };
+      box.append(b);
+    }
+    const h = el("span", "hint"); h.textContent = q.multi ? "Escolha uma ou mais, ou digite a resposta abaixo" : "Ou digite a resposta abaixo"; row.append(h);
+    add("Pular", () => answerQuestion(null));
+    if (q.multi) add("Responder", () => { if (picked.size) answerQuestion(q.options.map((o) => o.label).filter((l) => picked.has(l)).join(", ")); }, "primary");
+  } else {
+    if (plan.plan) box.append(el("div", "text plan", renderMarkdown(plan.plan)));
+    add("Pedir ajustes", () => { answer(false); composerInput.focus(); submit(); }); // o que já estiver escrito vai como o ajuste
+    add("Aprovar", () => {
+      // o backend sai do modo plano ao aprovar: o seletor e a próxima abertura têm de acompanhar
+      if (s.settings.mode === "plan") s.settings.mode = "manual";
+      if (state.settings.mode === "plan") state.settings.mode = "manual";
+      if (plan.plan && !s.items.some((x) => x.text === plan.plan)) s.items.push({ k: "text", text: `**Plano aprovado**\n\n${plan.plan}`, open: false });
+      answer(true); persist(); renderAll();
+    }, "primary");
+  }
+  box.append(row);
+}
+function answerQuestion(text) {
+  const s = active();
+  const q = runtime(s.id).questions.shift();
+  if (!q) return;
+  api.write(s.id, { t: "answer", id: q.id, text });
+  note(s, "qa", `${q.question}\n→ ${text ?? "(sem resposta)"}`);
+  persist(); renderAll(); composerInput.focus();
 }
 
 // ---------- ligações ----------
@@ -522,24 +795,32 @@ const hist = []; let histPos = -1;
 async function clearSession() {
   const s = active();
   if (!s) return;
-  s.items = []; s.title = "Nova sessão"; s.claudeId = null;
+  s.items = []; if (!s.renamed) s.title = "Nova sessão"; s.claudeId = null;
   if (runtime(s.id).backend === "on") api.write(s.id, { t: "reset" });
   persist(); renderAll();
 }
 $("send").onclick = () => {
   const s = active();
-  if (s && runtime(s.id).busy) return api.write(s.id, { t: "abort" });
-  const t = composerInput.value;
+  if (s && runtime(s.id).busy && !composerInput.value.trim()) return interrupt();
+  submit();
+};
+function submit() {
+  const s = active();
+  const t = composerInput.value, cmd = t.trim();
+  if (!s || !cmd) return; // Enter com o campo vazio nunca interrompe
+  const r = runtime(s.id);
+  if (cmd === "/clear" && r.busy) { note(s, "warn", "Espere terminar (ou interrompa) antes de limpar a conversa."); return renderAll(); }
   composerInput.value = ""; autosize();
-  if (t.trim()) { hist.push(t); histPos = -1; }
-  if (t.trim() === "/clear") return clearSession();
-  if (t.trim() === "/help" && s) {
-    note(s, "info", "/ abre comandos e skills · /arvore [--slm|--hibrido|--claude|--demo] [--gens 1-3] pergunta · @ procura arquivos do projeto · arraste ou cole (Ctrl+V) arquivos e imagens no campo · ↑/↓ histórico · Esc interrompe · Ctrl+N nova sessão · /clear limpa · /fallback mostra o motor");
+  hist.push(t); histPos = -1;
+  if (cmd === "/clear") return clearSession();
+  if (cmd === "/help") {
+    note(s, "info", "/ abre comandos e skills · /arvore [--slm|--hibrido|--claude|--demo] [--gens 1-3] pergunta · @ procura arquivos do projeto · arraste ou cole (Ctrl+V) arquivos e imagens no campo · ↑/↓ histórico · Enter com o Brito trabalhando põe a mensagem na fila · Esc interrompe · Ctrl+N nova sessão · clique no título para renomear · /clear limpa · /fallback mostra o motor");
     persist(); return renderAll();
   }
-  if (/^\/arvore(\s|$)/.test(t.trim()) && s) return runTreeCommand(s, t.trim());
-  sendMessage(t);
-};
+  if (r.questions.length) answerQuestion(cmd); // com pergunta aberta, o texto é a resposta
+  else sendMessage(t);
+  renderComposer();
+}
 composerInput.addEventListener("keydown", (e) => {
   const inp = e.target;
   if (!$("pop").hidden) {
@@ -547,8 +828,8 @@ composerInput.addEventListener("keydown", (e) => {
     if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.isComposing)) { acceptPop(); e.preventDefault(); return; }
     if (e.key === "Escape") { closePop(); e.preventDefault(); return; }
   }
-  if (e.key === "Enter" && !e.isComposing && (editorMode ? e.ctrlKey || e.metaKey : !e.shiftKey)) { e.preventDefault(); $("send").click(); }
-  else if (e.key === "Escape") { const s = active(); if (s && runtime(s.id).busy) api.write(s.id, { t: "abort" }); }
+  if (e.key === "Enter" && !e.isComposing && (editorMode ? e.ctrlKey || e.metaKey : !e.shiftKey)) { e.preventDefault(); submit(); }
+  else if (e.key === "Escape") { const s = active(); if (s && runtime(s.id).busy) interrupt(); }
   else if (!editorMode && e.key === "ArrowUp" && hist.length && !inp.value.slice(0, inp.selectionStart).includes("\n")) {
     histPos = histPos < 0 ? hist.length - 1 : Math.max(0, histPos - 1);
     inp.value = hist[histPos]; autosize(); e.preventDefault();
@@ -560,11 +841,11 @@ composerInput.addEventListener("keydown", (e) => {
 $("messages").addEventListener("click", (e) => {
   const b = e.target.closest?.(".copy");
   if (!b) return;
-  navigator.clipboard.writeText(b.parentElement.querySelector("code").textContent);
+  navigator.clipboard.writeText(b.raw?.() ?? b.parentElement.querySelector("code").textContent);
   b.textContent = "copiado"; setTimeout(() => (b.textContent = "copiar"), 1200);
 });
 const autosize = () => { const i = composerInput; if (i.isEditor) return; i.style.height = "auto"; i.style.height = Math.min(i.scrollHeight, 220) + "px"; };
-composerInput.addEventListener("input", () => { autosize(); updatePop(); });
+composerInput.addEventListener("input", () => { autosize(); renderComposer(); updatePop(); });
 composerInput.addEventListener("blur", () => setTimeout(closePop, 100));
 // arrastar arquivos para o campo vira @caminho (o agente os lê com as ferramentas)
 const comp = $("composer");
@@ -602,6 +883,10 @@ composerInput.addEventListener("paste", async (e) => {
 $("expand").onclick = toggleEditorMode;
 document.addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "e") { e.preventDefault(); toggleEditorMode(); } });
 applyEditorMode();
+$("title").onclick = () => startRename(active(), $("title"));
+document.addEventListener("mousedown", (e) => { if (!e.target.closest(".menu")) closeMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+window.addEventListener("blur", closeMenu);
 $("new-session").onclick = () => newSession();
 $("add-project").onclick = addProject;
 $("search").oninput = (e) => { filter = e.target.value; renderSidebar(); };
@@ -630,8 +915,9 @@ for (const k of ["mode", "model", "effort", "orch", "work"]) {
   // Sessões de uma execução anterior não têm backend vivo; marca ferramentas penduradas como interrompidas.
   for (const s of state.sessions) { s.settings ??= { ...state.settings }; for (const t of s.items) { if (t.k === "text") t.open = false; if (t.k === "tool" && !t.done) { t.done = true; t.isError = true; } } }
   api.onEvent(onEvent);
+  api.onOpen(openSession);
   if (!env.cli) $("st-backend").textContent = "dist/cli.bundle.mjs não encontrado: rode `npm run bundle`.";
-  if (!state.sessions.some((s) => s.id === state.activeId)) state.activeId = state.sessions[0]?.id ?? null;
+  if (!state.sessions.some((s) => s.id === state.activeId)) state.activeId = firstOpen();
   if (!state.activeId) return newSession();
   renderAll();
 })();

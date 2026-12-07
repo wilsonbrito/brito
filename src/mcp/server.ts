@@ -16,6 +16,7 @@ import "../tools/vault.js";
 import { allTools, execTool, type ToolContext } from "../tools/registry.js";
 import { GraphStore } from "../graph/store.js";
 import { INDEXED_EXTENSIONS, indexProject } from "../graph/indexer.js";
+import { DESKTOP_UI_ENV, INTERACT_TOOLS } from "../tools/question.js";
 import { MODE_ENV, modeFromEnv, perms } from "../permissions.js";
 
 export const MCP_NAME = "brito";
@@ -38,7 +39,7 @@ export const MCP_INSTRUCTIONS = [
  * tools de consulta, que são baratas e de uso frequente. As de escrita e a de aprovação (interna) continuam adiadas.
  */
 export const ALWAYS_LOAD_META = "anthropic/alwaysLoad";
-export const alwaysLoaded = (tool: string) => /^(graph_|recall$|remember$|skill_load$|digest$|implement$|vault_)/.test(tool);
+export const alwaysLoaded = (tool: string) => /^(graph_|recall$|remember$|skill_load$|digest$|implement$|vault_|ask_user$|todo_write$)/.test(tool);
 
 /** Prefixo com que o claude CLI enxerga as tools deste servidor. */
 export const MCP_PREFIX = `mcp__${MCP_NAME}__`;
@@ -47,27 +48,35 @@ export const APPROVE_TOOL = "approve";
 
 // fs/bash/delegate o próprio claude já tem (Read/Edit/Bash/Task); aqui vai só o que é do Brito.
 /** Tools que o claude enxerga; `implement` e `spec_save` só com o modo orquestrador ligado (BRITO_ORCH=1). */
-export const exposed = () => allTools().filter((t) => /^(graph_|skill_)/.test(t.name) || t.name === "remember" || t.name === "recall" || t.name === "digest" || (ORCH_ONLY.includes(t.name) && orch.on));
+export const exposed = () => allTools().filter((t) => /^(graph_|skill_)/.test(t.name) || t.name === "remember" || t.name === "recall" || t.name === "digest" || (ORCH_ONLY.includes(t.name) && orch.on) || (!!process.env[DESKTOP_UI_ENV] && INTERACT_TOOLS.includes(t.name)));
 
 /** Nome do pedido de aprovação de uma ação do implementador (o terminal mostra só a pergunta). */
 export const IMPL_ASK = "BritoImplementer";
 
 /** Pergunta ao REPL (socket unix) se o claude pode usar a tool; sem socket, nega. */
-function askRepl(toolName: string, input: unknown): Promise<{ allow: boolean; message?: string }> {
-  const sock = process.env.BRITO_APPROVE_SOCK;
-  if (!sock) return Promise.resolve({ allow: false, message: "sem canal de aprovação com o terminal" });
-  return new Promise((resolve) => {
-    const conn = net.connect(sock);
-    let buf = "";
-    conn.on("connect", () => conn.write(JSON.stringify({ tool_name: toolName, input }) + "\n"));
-    conn.on("data", (d) => { buf += d.toString(); });
-    conn.on("end", () => { try { resolve(JSON.parse(buf)); } catch { resolve({ allow: false, message: "resposta de aprovação inválida" }); } });
-    conn.on("error", (e) => resolve({ allow: false, message: `terminal indisponível: ${e.message}` }));
+async function askRepl(toolName: string, input: unknown): Promise<{ allow: boolean; message?: string }> {
+  if (!process.env.BRITO_APPROVE_SOCK) return { allow: false, message: "sem canal de aprovação com o terminal" };
+  try { return await callRepl({ tool_name: toolName, input }); } catch (e: any) {
+    return { allow: false, message: e instanceof SyntaxError ? "resposta de aprovação inválida" : `terminal indisponível: ${e.message}` };
+  }
+}
+
+/** Um pedido e uma resposta, em JSON, pelo socket de aprovação. */
+function callRepl(req: unknown): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const conn = net.connect(process.env.BRITO_APPROVE_SOCK!);
+    const chunks: Buffer[] = [];
+    conn.on("connect", () => conn.write(JSON.stringify(req) + "\n"));
+    conn.on("data", (d) => { chunks.push(Buffer.from(d)); });
+    conn.on("end", () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString())); } catch (e) { reject(e); } });
+    conn.on("error", reject);
   });
 }
 
 /** Servidor MCP (stdio) que expõe grafo, memória e skills do Brito ao `claude` CLI. */
 export async function serveMcp(root: string): Promise<void> {
+  const desktopUi = !!process.env[DESKTOP_UI_ENV];
+  if (desktopUi) { await import("../tools/interact.js"); await import("../tools/todo.js"); }
   const graph = await GraphStore.open(root);
   // Espelha o modo do REPL: em bypass, skill_save vira proposta pendente em vez de skill ativa (ver tools/skills.ts).
   perms.mode = modeFromEnv(process.env[MODE_ENV]) ?? perms.mode;
@@ -75,6 +84,7 @@ export async function serveMcp(root: string): Promise<void> {
     root, graph, dirty: true, loadedSkills: new Set(),
     // O claude já pede/nega permissão para tools MCP; aqui só executa.
     ask: async () => true,
+    question: desktopUi && process.env.BRITO_APPROVE_SOCK ? async (q) => { try { return (await callRepl({ question: q })).answer ?? null; } catch { return null; } } : undefined,
     sync: async () => { await indexProject(root, graph); },
   };
 
