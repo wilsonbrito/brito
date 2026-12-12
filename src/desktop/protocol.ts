@@ -2,13 +2,15 @@
  * Contrato entre o app desktop e `brito gui-serve` (JSON em linhas; stdout leva o prefixo "@@").
  * A janela compara `PROTOCOL` com o `hello` do backend e avisa se o app e a CLI estão desalinhados.
  */
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 
 /** Janela → backend (stdin) */
 export type ClientMsg =
   | { t: "send"; text: string }
   | { t: "abort" }
   | { t: "approve"; id: string; allow: boolean; scope?: "session" | "project" }
+  /** resposta a um `question`; null = o usuário pulou */
+  | { t: "answer"; id: string; text: string | null }
   | { t: "config"; work?: "claude" | "hybrid" | "local"; profile?: "auto" | "code" | "text"; judge?: { on?: boolean; model?: string; threshold?: number; rounds?: number }; orch?: string; model?: string; effort?: string; mode?: "manual" | "auto" | "plan" | "bypass" }
   | { t: "reset" }
   | { t: "query"; id: string; q: "files" | "commands" | "models" | "skills" | "skill" | "agents" | "symbols" | "symbol" | "notes" | "usage"; arg?: string }
@@ -33,7 +35,10 @@ export type ServerEvent =
   | { t: "toolStart"; id: string; name: string; input: unknown }
   | { t: "toolEnd"; id: string; isError: boolean; output: string }
   | { t: "info" | "warn" | "error"; msg: string }
-  | { t: "approval"; id: string; text: string; force: boolean; kind: string }
+  | { t: "approval"; id: string; text: string; force: boolean; kind: string; plan?: string }
+  | { t: "question"; id: string; question: string; options: { label: string; description?: string }[]; multi?: boolean }
+  /** fecha cada `send`: só depois dele a janela pode mandar o próximo (um pedido pode ter mais de um turnEnd, no fallback, e a reflexão vem depois) */
+  | { t: "idle" }
   | { t: "usage"; usage: unknown; contextTokens: number; contextWindow?: number; costUsd: number; slm: { calls: number; tokensIn: number; tokensOut: number; ms: number; tokensSaved: number } | null; tokens?: unknown; hybrid?: Record<string, unknown>; model: string; sessionId: string; fallback: boolean; chip: string }
   | { t: "skill"; phase: "reflecting" | "done" | "error"; notes?: string[]; pending?: number }
   | { t: "result"; id: string; data: unknown }

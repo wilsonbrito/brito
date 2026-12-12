@@ -343,3 +343,44 @@ code.fileref:hover { background: var(--line); }
 .qt-usage { margin-top: 3px; font-size: 11.5px; color: var(--mute); }
 .qt-final { margin: 10px 0; border-left: 3px solid var(--accent); }
 .qt-final-text { white-space: pre-wrap; line-height: 1.5; user-select: text; }
+
+/* ── sessões: renomear, fixar, arquivar ── */
+#title { -webkit-app-region: no-drag; cursor: text; padding: 2px 6px; margin-left: -6px; border-radius: 6px; flex: 0 1 auto; min-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#title:hover { background: var(--panel); }
+#title .rename { width: min(420px, 40vw); }
+#meta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#panel-btns { flex: 0 100 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } /* janela estreita: rola em vez de alargar a página */
+.rename { width: 100%; background: var(--bg); border: 1px solid var(--accent); border-radius: 6px; padding: 0 6px; outline: none; color: var(--fg); font: inherit; user-select: text; }
+.menu { position: fixed; z-index: 40; min-width: 150px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px; box-shadow: 0 8px 24px #0008; display: flex; flex-direction: column; -webkit-app-region: no-drag; }
+.menu button { text-align: left; padding: 6px 10px; border-radius: 6px; }
+.menu button:hover { background: var(--line); }
+.menu .danger { color: var(--err); }
+.proj-h.arch { width: 100%; color: var(--mute); font-weight: 400; font-size: 12.5px; cursor: pointer; }
+
+/* ── fila, perguntas e plano ── */
+.queued { display: flex; gap: 8px; align-items: center; background: var(--panel); border: 1px dashed var(--line); border-radius: 8px; padding: 5px 10px; margin-bottom: 6px; font-size: 13px; }
+.queued .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queued button { color: var(--mute); }
+footer.asking { position: relative; z-index: 6; background: var(--bg); }
+#ask { background: var(--panel); border: 1px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
+#ask[hidden] { display: none; }
+#ask .q { font-weight: 600; margin-bottom: 8px; white-space: pre-wrap; max-height: 20vh; overflow-y: auto; }
+#ask .plan { max-height: 40vh; overflow-y: auto; border-top: 1px solid var(--line); }
+#ask .opt { display: block; width: 100%; text-align: left; border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; margin-bottom: 6px; }
+#ask .opt:hover, #ask .opt.on { border-color: var(--accent2); background: var(--bg); }
+#ask .opt small { display: block; color: var(--mute); }
+#ask .row { margin-top: 4px; align-items: center; }
+#ask .hint { margin-right: auto; color: var(--mute); font-size: 12px; }
+.note.qa { white-space: pre-wrap; border-left: 2px solid var(--accent); padding-left: 10px; }
+#modal { left: 280px; } /* a barra lateral segue livre para trocar de sessão */
+
+/* ── copiar a resposta, painel de alterações ── */
+.text { position: relative; }
+.copy.whole { top: auto; bottom: -18px; right: 0; z-index: 1; }
+.text:hover > .copy.whole, .copy:focus-visible { opacity: 1; }
+.check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.change > summary { cursor: pointer; list-style: none; }
+.change > summary b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plus { color: var(--ok); } .minus { color: var(--err); }
+.diff.full { max-height: none; margin-top: 8px; background: var(--code); }
+.dl.hunk { color: var(--mute); border-top: 1px solid var(--line); }

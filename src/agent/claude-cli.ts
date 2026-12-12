@@ -7,6 +7,7 @@ import { listAgents, type AgentDef } from "./agents.js";
 import { recordUsage } from "../usage/ledger.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { skillsIndex } from "../skills/store.js";
+import { DESKTOP_UI_ENV, INTERACT_TOOLS } from "../tools/question.js";
 import { MCP_NAME, MCP_PREFIX, APPROVE_TOOL } from "../mcp/server.js";
 import { ui as terminalUi } from "../ui/ui.js";
 import type { TurnSink } from "./sink.js";
@@ -201,6 +202,8 @@ export interface ClaudeBackendOpts {
   sink?: TurnSink;
   /** variáveis extras para o claude (ex.: ELECTRON_RUN_AS_NODE no app desktop) */
   env?: Record<string, string>;
+  /** app desktop: liga ask_user e todo_write no lugar do AskUserQuestion, que precisa de terminal */
+  desktopUi?: boolean;
   /** como subir o claude; padrão = `claudeCommand` (os testes trocam por um claude falso) */
   command?: (args: string[]) => { command: string; args: string[] };
 }
@@ -255,8 +258,8 @@ export class ClaudeSession {
   private args(text: string, imageDirs: string[] = []): string[] {
     const { root, approvalSock, stats, mcpCommand } = this.o;
     // O modo orquestrador vale por turno, como o de permissão: o servidor MCP do turno sobe com ele no env.
-    const mcp = mcpConfig(mcpCommand, approvalSock, perms.mode, { ...this.o.env, ...orchEnv() });
-    const readOnlyMcp = ["graph_search", "graph_callers", "graph_callees", "graph_impact", "graph_context", "graph_query", "graph_index", "remember", "recall", "skill_load", "digest"];
+    const mcp = mcpConfig(mcpCommand, approvalSock, perms.mode, { ...this.o.env, ...orchEnv(), ...(this.o.desktopUi ? { [DESKTOP_UI_ENV]: "1" } : {}) });
+    const readOnlyMcp = ["graph_search", "graph_callers", "graph_callees", "graph_impact", "graph_context", "graph_query", "graph_index", "remember", "recall", "skill_load", "digest", ...(this.o.desktopUi ? INTERACT_TOOLS : [])];
     const system = buildSystemPrompt(root, stats, skillsIndex(root)) +
       `\n\n# Nesta sessão\nAs tools do Brito chegam com o prefixo \`${MCP_PREFIX}\` (ex.: ${MCP_PREFIX}graph_context). Use-as como descrito acima. ` +
       `read_file/grep/glob/edit_file/bash correspondem a Read/Grep/Glob/Edit/Bash, e \`delegate\` corresponde à tool Agent/Task com os subagentes configurados (explore, plan, general e os do projeto).` +
@@ -277,7 +280,8 @@ export class ClaudeSession {
     // O modo vale por turno: Shift+Tab no REPL muda o próximo turno.
     const mode = { manual: "default", auto: "acceptEdits", plan: "plan", bypass: "bypassPermissions" }[perms.mode];
     args.push("--permission-mode", mode);
-    if (orch.on) args.push("--disallowedTools", ...CLAUDE_EDIT_TOOLS);
+    const blocked = [...(orch.on ? CLAUDE_EDIT_TOOLS : []), ...(this.o.desktopUi ? ["AskUserQuestion"] : [])];
+    if (blocked.length) args.push("--disallowedTools", ...blocked);
     if (perms.mode !== "bypass") {
       args.push("--allowedTools", ...readOnlyMcp.map((n) => MCP_PREFIX + n), "--permission-prompt-tool", `${MCP_PREFIX}${APPROVE_TOOL}`);
     }
