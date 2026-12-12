@@ -71,13 +71,13 @@ export async function tryLocal(text: string, o: ActiveOptions): Promise<Outcome>
     routeStats.routerCalls++; routeStats.routerMs += decision.ms;
     if (decision.source !== "qwen") return { handled: false, why: "SLM indisponível; Claude por segurança", decision };
     if (decision.route !== "slm") return { handled: false, route: decision.route, why: `roteador: ${decision.route}`, decision };
+    if (!o.judge) return escalate("sem juiz para validar a resposta local", decision); // antes de gerar: sem juiz a resposta local nunca vale
     const t0 = performance.now();
     const gen = o.gen ?? slmGenerate;
     const threshold = o.threshold ?? JUDGE_DEFAULTS.threshold, maxRounds = o.rounds ?? JUDGE_DEFAULTS.rounds;
     let answer = (await gen({ system: LOCAL_SYSTEM, user: t, maxTokens: 1500, temperature: 0.2, signal: o.signal })).trim();
     if (!answer) return escalate("o modelo local não respondeu", decision);
     if (answer.startsWith(ESCALATE)) return escalate("o modelo local pediu o Claude", decision);
-    if (!o.judge) return escalate("sem juiz para validar a resposta local", decision);
     const raw = o.judge;
     const judge: Complete = async (sys, usr, max, schema) => {
       const out = await raw(sys, usr, max, schema);

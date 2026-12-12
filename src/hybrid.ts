@@ -19,7 +19,7 @@ export const hybrid: { on: boolean; writer: Writer; judge: JudgeSettings } = { o
 
 /** Ajusta o juiz com limites seguros (nota mínima 1–10, 0–4 rodadas). Valores inválidos são ignorados. */
 export function setJudge(p: Partial<Record<keyof JudgeSettings, unknown>>): void {
-  const num = (v: unknown, lo: number, hi: number) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : null);
+  const num = (v: unknown, lo: number, hi: number) => (v !== null && typeof v !== "boolean" && !(typeof v === "string" && !v.trim()) && Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : null);
   if (typeof p.on === "boolean") hybrid.judge.on = p.on;
   if (typeof p.model === "string" && p.model.trim()) hybrid.judge.model = p.model.trim();
   const t = p.threshold === undefined ? null : num(p.threshold, 1, 10); if (t !== null) hybrid.judge.threshold = t;

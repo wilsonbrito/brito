@@ -49,6 +49,22 @@ const built = new Map<string, { sig: string; corpus: Corpus }>();
  * fica em cache enquanto os arquivos não mudam (data e tamanho).
  */
 export function buildCorpus(root: string, allFiles: string[]): Corpus {
+  const it = buildSteps(root, allFiles);
+  for (let r = it.next(); ; r = it.next()) if (r.done) return r.value;
+}
+
+/** Igual a `buildCorpus`, mas devolve o event loop entre os arquivos (~15 ms por fatia): o backend segue atendendo abort/quit/eventos. */
+export async function buildCorpusAsync(root: string, allFiles: string[], signal?: AbortSignal): Promise<Corpus> {
+  const it = buildSteps(root, allFiles);
+  let slice = Date.now();
+  for (let r = it.next(); ; r = it.next()) {
+    if (r.done) return r.value;
+    if (signal?.aborted) throw new Error("interrompido");
+    if (Date.now() - slice > 15) { await new Promise((res) => setImmediate(res)); slice = Date.now(); }
+  }
+}
+
+function* buildSteps(root: string, allFiles: string[]): Generator<void, Corpus, void> {
   const files = allFiles.filter(isSource);
   const sig = files.map((f) => {
     try { const s = fs.statSync(path.join(root, f)); return `${f}:${s.mtimeMs}:${s.size}`; } catch { return `${f}:-`; }
@@ -62,6 +78,7 @@ export function buildCorpus(root: string, allFiles: string[]): Corpus {
     const r = readText(root, rel);
     if ("error" in r || isDerived(r.text)) continue; // derivado de outro arquivo (gerado_de:): o original já entra
     used++;
+    yield; // ponto de cessão entre arquivos (só a versão assíncrona espera aqui)
     normalized(root, rel, r); // o mesmo texto já lido alimenta a conferência de citações (sem ler de novo)
     chunkText(r.text).forEach((c, i) => {
       const idx = chunks.length;

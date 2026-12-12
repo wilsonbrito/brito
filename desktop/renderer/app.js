@@ -306,6 +306,7 @@ const cached = (anchor, ver, build) => {
 };
 const emptyNode = el("div", "empty", "<h1>Brito</h1><div>O que vamos construir?</div>");
 const spinNode = el("div", "note spin", "Trabalhando");
+const spinLabel = (s) => { const r = runtime(s.id); const run = [...s.items].reverse().find((x) => x.k === "tool" && !x.done); return run ? `Executando ${run.name}` : r.phase || "Trabalhando"; };
 
 function renderMessages() {
   const s = active();
@@ -334,7 +335,7 @@ function renderMessages() {
         }));
       } else { nodes.push(cached(it, it.v, () => { const n = el("div", `note ${it.k}`); n.textContent = it.msg; return n; })); i++; }
     }
-    if (runtime(s.id).busy) nodes.push(spinNode);
+    if (runtime(s.id).busy) { const l = spinLabel(s); if (spinNode.textContent !== l) spinNode.textContent = l; nodes.push(spinNode); }
   }
   // reconcilia no lugar: nós reaproveitados não são recriados (mantém seleção de texto e scroll)
   nodes.forEach((n, idx) => { if (box.children[idx] !== n) box.insertBefore(n, box.children[idx] ?? null); });
@@ -535,7 +536,8 @@ function onEvent(sessionId, ev) {
         if (typeof ev.orchMode === "string") { s.settings.orch = ev.orchMode; if (s.id === state.activeId) $("orch").value = ev.orchMode; }
       }
       if (s.claudeId !== ev.sessionId) s.claudeId = ev.sessionId; loadModels(sessionId); break;
-    case "turnStart": r.busy = true; s.lastError = false; break;
+    case "phase": r.phase = ev.label; break;
+    case "turnStart": r.busy = true; r.phase = ""; s.lastError = false; break;
     // os pedaços do mesmo bloco se juntam num item só (streaming); textEnd fecha o bloco
     case "text": { const l = s.items[s.items.length - 1]; if (l?.k === "text" && l.open) { l.text += ev.text; bump(l); } else s.items.push({ k: "text", text: ev.text, open: true }); break; }
     case "textEnd": { const l = s.items[s.items.length - 1]; if (l?.k === "text") l.open = false; break; }
@@ -599,7 +601,11 @@ async function backendFor(s) {
 
 function sendMessage(text) {
   const s = active();
-  if (!s || !text.trim()) return;
+  if (!s) return;
+  return sendMessageTo(s, text);
+}
+async function sendMessageTo(s, text) {
+  if (!text.trim()) return;
   const r = runtime(s.id);
   if (r.busy) { r.queue.push(text); renderComposer(); return; }
   deliver(s, text);
@@ -621,7 +627,7 @@ async function deliver(s, text) {
 function settle(s) {
   const r = runtime(s.id);
   const stopped = r.stopping;
-  r.busy = r.stopping = false; r.approvals = []; r.questions = [];
+  r.busy = r.stopping = false; r.approvals = []; r.questions = []; r.phase = "";
   if (s.id === state.activeId) changesSoon();
   const next = r.queue.shift();
   if (next !== undefined) { deliver(s, next); return; }
@@ -741,6 +747,7 @@ function answerQuestion(text) {
 const LOCAL_CMDS = [
   { name: "arvore", description: "árvore de perguntas e respostas sobre os arquivos do projeto", kind: "builtin" },
   { name: "clear", description: "limpa a conversa", kind: "builtin" },
+  { name: "diagnostico", description: "onde o tempo dos últimos turnos foi (roteamento, modelo, tools, reflexão)", kind: "builtin" },
   { name: "fallback", description: "estado do fallback Claude → modelo local", kind: "builtin" },
   { name: "help", description: "lista os comandos", kind: "builtin" },
 ];
